@@ -178,7 +178,7 @@ function edit(s, name, total, end, d) {
 // 総確認は一度覚えたものなので、半分の時間で数える
 const effort = p => amount(p) - size(p.check) / 2;
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
-const PACE = { "問": 30, "個": 10, "ページ": 180 };
+const PACE = { "問": 30, "個": 10, "ページ": 180, "章": 1800 };
 const pace = s => s.sec || PACE[s.unit] || 30;
 function took(n, sec) {
   if (!n) return "";
@@ -227,7 +227,7 @@ function render() {
   const left = live.filter(s => s.doneDay !== d).length;
   const status = !plans.length ? "" : left ? `のこり${left}つ` : "今日の分は終わり";
   const order = plans.map((s, i) => i).sort((a, b) => (plans[a].doneDay === d) - (plans[b].doneDay === d));
-  app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}<button class="more" data-sound aria-pressed="${sound}">音 ${sound ? "あり" : "なし"}</button></p></header>
+  app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}</p></header>
     ${plans.length ? order.map(i => card(plans[i], i, d)).join("")
       : `<div class="empty"><b>テストの日を書いたら、<br>あとは毎日やるだけ。</b><p>何を、どれだけ、いつまで。この3つで、復習まで入った予定ができます。</p></div>`}`;
   fresh = null;
@@ -242,29 +242,10 @@ function complete(i, button) {
   clearTimeout(timer); timer = setTimeout(() => $("toast").hidden = true, 5000);
 }
 
-// 手ごたえ：振動（使える端末だけ）と音。押している間「ブーン」、押せたら「ポン」
-const SOUND = "kyou-no-bun-sound";
-let sound = true, ac = null, hum = null;
-try { sound = localStorage.getItem(SOUND) !== "off"; } catch {}
-function audio() {
-  if (!sound) return null;
-  try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== "running") ac.resume(); } catch { return null; }
-  return ac;
-}
-function tone(type, from, to, volume, sec) {
-  const a = audio(); if (!a) return null;
-  const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
-  o.type = type;
-  o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + sec);
-  g.gain.setValueAtTime(volume, t); g.gain.exponentialRampToValueAtTime(.001, t + sec + .05);
-  o.connect(g).connect(a.destination); o.start(t); o.stop(t + sec + .06);
-  return o;
-}
-function buzz() { navigator.vibrate?.(650); hum = tone("sawtooth", 70, 130, .09, .65); }
-function quiet() { navigator.vibrate?.(0); try { hum?.stop(); } catch {} hum = null; }
-function pon() { quiet(); navigator.vibrate?.(70); tone("sine", 320, 70, .6, .16); }
-// iPhoneは指を離した操作のあとでないと音を出せないので、最初のタッチで準備する
-["touchend", "click"].forEach(n => addEventListener(n, audio, { passive: true }));
+// 手ごたえ：振動（使える端末だけ）。押している間「ブーン」、押せたら「ポン」
+const buzz = () => navigator.vibrate?.(650);
+const quiet = () => navigator.vibrate?.(0);
+const pon = () => { quiet(); navigator.vibrate?.(70); };
 
 // 長押し（指・マウス・Enterキー）
 let holding = null;
@@ -297,12 +278,6 @@ app.addEventListener("click", e => {
   if (b) detail(+b.dataset.more);
   const x = e.target.closest("[data-erase]");
   if (x) erase(+x.dataset.erase);
-  if (e.target.closest("[data-sound]")) {
-    sound = !sound;
-    try { localStorage.setItem(SOUND, sound ? "on" : "off"); } catch {}
-    if (sound) pon();
-    render();
-  }
 });
 
 function erase(i) {
@@ -327,7 +302,7 @@ $("add").onclick = () => {
   open("勉強を追加", `<form novalidate>
     <label>何を<input id="n" maxlength="30" placeholder="学科の問題集" autocomplete="off"></label>
     <label>どれだけ<input id="t" type="number" inputmode="numeric" min="1" max="100000" placeholder="1000"></label>
-    <div class="chips">${["問", "個", "ページ"].map(u => `<button type="button" class="chip" aria-pressed="${u === unit}">${u}</button>`).join("")}</div>
+    <div class="chips">${["問", "個", "ページ", "章"].map(u => `<button type="button" class="chip" aria-pressed="${u === unit}">${u}</button>`).join("")}</div>
     <label>テストの日<input id="e" type="date" min="${min}"></label>
     <p class="preview" id="pv" aria-live="polite"></p>
     <button class="primary">この予定ではじめる</button></form>`);
@@ -362,8 +337,8 @@ function detail(i) {
       p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
     return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
-  const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600];
-  const label = v => v < 60 ? `${v}秒` : `${v / 60}分`;
+  const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
+  const label = v => v < 60 ? `${v}秒` : v < 3600 ? `${v / 60}分` : `${v / 3600}時間`;
   open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${choices.map(v => `<option value="${v}" ${v === pace(s) ? "selected" : ""}>${label(v)}</option>`).join("")}</select></label>
     <button class="more" id="openEdit">名前・量・テストの日を直す</button>
     <form id="ed" novalidate hidden>
