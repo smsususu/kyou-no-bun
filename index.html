@@ -28,6 +28,7 @@ header p { font-size:13px; }
 .top h2 { flex:1; font-size:16px; font-weight:600; overflow-wrap:anywhere; }
 .days { font-size:12px; color:var(--soft); white-space:nowrap; }
 .more { font-size:12px; color:var(--soft); text-decoration:underline; text-underline-offset:3px; padding:6px 0 6px 6px; white-space:nowrap; }
+.how { font-size:12px; color:var(--soft); margin-top:10px; }
 .moved { font-size:12px; color:var(--red); margin-top:4px; }
 .body { display:flex; align-items:center; gap:14px; margin-top:8px; }
 .jobs { flex:1; min-width:0; }
@@ -108,31 +109,82 @@ function create(name, total, end, today) {
            next: 1, reviews: [], checked: 0, doneDay: null, start: num(today) };
 }
 
+// 復習の日：翌日に1回、あとはテストまでの長さに合わせて広げる（最後は総確認が受け持つ）
+function schedule(learn, finalStart) {
+  const span = finalStart - learn;
+  const at = span <= 10 ? [.5] : span <= 30 ? [.2, .5] : span <= 90 ? [.15, .4, .7] : [.07, .18, .35, .55, .78];
+  const days = [1];
+  at.forEach(f => days.push(Math.max(days[days.length - 1] + 2, Math.round(span * f))));
+  return days.filter(x => x < span).map(x => learn + x);
+}
+
+// 覚え直しは初回よりずっと短い時間で済むので、復習と総確認は半分の手間で数える
+const AGAIN = 0.5;
+
+// 1日の量をならす：復習もこみで、全部を入れきれる「いちばん低い1日の量」を探す
+function level(s, d) {
+  const rest = Math.max(0, s.total - s.next + 1);
+  const full = Math.max(1, s.finalStart - d);           // 総確認の前までの日数
+  const len = Math.max(1, full - 1);                    // 新しい分を入れきる日数
+  const most = Math.ceil(rest / len * 2);             // 新しい分が特定の日に固まらないように
+  const due = new Array(full).fill(0);
+  s.reviews.forEach(r => new Set(r.left.map(x => Math.max(0, x - d))).forEach(i => { if (i < full) due[i] += (r.to - r.from + 1) * AGAIN; }));
+  const run = cap => {
+    const load = due.slice();
+    let left = rest, first = 0;
+    for (let i = 0; i < len && left > 0; i++) {
+      const days = [i, ...schedule(d + i, s.finalStart).map(x => x - d)].filter(x => x < full);
+      const rate = k => k ? AGAIN : 1;                   // k=0は新しく覚える日
+      const n = Math.max(0, Math.min(left, most, ...days.map((x, k) => Math.floor((cap - load[x]) / rate(k)))));
+      days.forEach((x, k) => load[x] += n * rate(k));
+      left -= n;
+      if (i === 0) first = n;
+    }
+    return { ok: left <= 0, first };
+  };
+  let lo = s.end > s.finalStart ? Math.ceil(s.total * AGAIN / (s.end - s.finalStart)) : 1, hi = s.total * 6;   // 総確認の量より下げても意味がない
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (run(mid).ok) hi = mid; else lo = mid + 1; }
+  return { cap: lo, fresh: run(lo).first };
+}
+
+// 前の版で保存した復習の形を、今の形に直す
+function upgrade(s) {
+  s.reviews.forEach(r => {
+    if (!r.left) { r.left = [r.due, r.due + 3, r.due + 8].filter(x => x < s.finalStart); delete r.due; delete r.stage; }
+  });
+  s.reviews = s.reviews.filter(r => r.left.length);
+  return s;
+}
+
 function plan(s, d) {
   if (d >= s.end) return { over: true };
   const left = s.end - d;
+  const wrong = s.wrong?.length && d >= s.wrongDay ? s.wrong : [];
   if (d >= s.finalStart && s.next > s.total) {
     const from = s.checked >= s.total ? 0 : s.checked;
     const n = Math.ceil((s.total - from) / left);
-    return { left, fresh: null, reviews: [], check: [from + 1, from + n] };
+    return { left, wrong, fresh: null, reviews: [], check: [from + 1, from + n] };
   }
-  const n = Math.ceil((s.total - s.next + 1) / Math.max(1, s.finalStart - d)); // サボると自動で組み直る
-  return { left, check: null,
-           fresh: n > 0 ? [s.next, s.next + n - 1] : null,
-           reviews: s.reviews.filter(r => r.due <= d) };
+  const { cap, fresh } = level(s, d);                   // サボると自動で組み直る
+  let sum = 0;                                          // たまった復習は古い順に、1日の量まで
+  const reviews = s.reviews.filter(r => r.left[0] <= d).sort((a, b) => a.left[0] - b.left[0])
+    .filter(r => { const n = (r.to - r.from + 1) * AGAIN; if (sum && sum + n > cap) return false; sum += n; return true; });
+  return { left, wrong, check: null,
+           fresh: fresh > 0 ? [s.next, s.next + fresh - 1] : null, reviews };
 }
 
 function done(s, d) {
   const p = plan(s, d);
   if (p.over) return s;
-  const gap = [1, 2, 4];                                 // 覚えた日の1・3・7日後に復習
+  if (p.wrong.length) s.wrong = [];
   if (p.check) {
     s.checked = p.check[1];
   } else {
-    p.reviews.forEach(r => { r.stage++; r.due = d + gap[r.stage]; });
-    s.reviews = s.reviews.filter(r => r.stage < gap.length);
+    p.reviews.forEach(r => { r.left = r.left.filter(x => x > d); });
+    s.reviews = s.reviews.filter(r => r.left.length);
     if (p.fresh) {
-      s.reviews.push({ from: p.fresh[0], to: p.fresh[1], stage: 0, due: d + 1 });
+      const days = schedule(d, s.finalStart);
+      if (days.length) s.reviews.push({ from: p.fresh[0], to: p.fresh[1], learn: d, left: days });
       s.next = p.fresh[1] + 1;
     }
   }
@@ -150,7 +202,7 @@ function join(rs) {
 }
 
 const size = r => r ? r[1] - r[0] + 1 : 0;
-const amount = p => size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0);
+const amount = p => (p.wrong?.length || 0) + size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0);
 
 // 毎日やった場合の、d日以降の予定
 function forecast(s, d) {
@@ -169,14 +221,17 @@ function edit(s, name, total, end, d) {
   const e = num(end);
   Object.assign(s, { name, total, end: e, finalStart: e - Math.min(7, Math.floor((e - d) * 0.2)) });
   s.next = Math.min(s.next, total + 1);
-  s.reviews = s.reviews.filter(r => r.from <= total).map(r => ({ ...r, to: Math.min(r.to, total) }));
+  s.reviews = s.reviews.filter(r => r.from <= total).map(r => ({ ...r, to: Math.min(r.to, total),
+    left: r.learn == null ? r.left : schedule(r.learn, s.finalStart).filter(x => x >= d) })).filter(r => r.left.length);
+  if (s.wrong) s.wrong = s.wrong.filter(x => x <= total);
   if (s.checked > total) s.checked = 0;
   return s;
 }
 
 // ---- 画面 ----
-// 総確認は一度覚えたものなので、半分の時間で数える
-const effort = p => amount(p) - size(p.check) / 2;
+// 時間の目安：新しい分と直しは1回分、復習と総確認は半分
+const effort = p => size(p.fresh) + (p.wrong?.length || 0)
+  + (size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0)) * AGAIN;
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
 const PACE = { "問": 30, "個": 10, "ページ": 180, "章": 1800 };
 const pace = s => s.sec || PACE[s.unit] || 30;
@@ -196,7 +251,7 @@ const today = () => new URLSearchParams(location.search).get("date") || iso(new 
 const short = d => { const x = new Date(d * DAY); return `${x.getUTCMonth() + 1}/${x.getUTCDate()}`; };
 const text = r => r[0] === r[1] ? `${r[0]}` : `${r[0]}〜${r[1]}`;
 let plans = [], fresh = null, stamped = null, timer;
-try { plans = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+try { plans = (JSON.parse(localStorage.getItem(KEY)) || []).map(upgrade); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(plans)); } catch {} };
 
 const more = i => `<button class="more" data-more="${i}">予定</button>`;
@@ -206,7 +261,7 @@ function card(s, i, d) {
   if (p.over || s.doneDay === d || amount(p) === 0) {
     const note = p.over ? "テストの日を過ぎました" : s.doneDay === d ? `今日はおわり。あと${p.left}日` : `今日はお休み。あと${p.left}日`;
     const mark = s.doneDay === d && !p.over ? '<div class="stamp">済</div>' : "";
-    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}${mark && s.prev ? `<button class="more" data-erase="${i}">はんこを消す</button>` : ""}</div>${mark}</section>`;
+    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}${mark && s.prev ? `<button class="more" data-erase="${i}">はんこを消す</button><button class="more" data-wrong="${i}">間違えた番号を残す${s.wrong?.length ? `（${s.wrong.length}）` : ""}</button>` : ""}</div>${mark}</section>`;
   }
   const review = join(p.reviews).map(text).join("、");
   const missed = s.start < d && s.doneDay !== d - 1 && amount(plan(s, d - 1)) > 0;
@@ -215,7 +270,7 @@ function card(s, i, d) {
     <div class="top"><h2>${esc(s.name)}</h2><span class="days">あと${p.left}日</span>${more(i)}</div>
     ${missed ? `<p class="moved">昨日の分は、今日からの予定に組み直しました</p>` : ""}
     <div class="body"><div class="jobs">
-      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
+      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}${p.wrong.length ? job("直し", p.wrong.join("、"), true) : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
       <button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button></div>
   </section>`;
@@ -228,8 +283,8 @@ function render() {
   const status = !plans.length ? "" : left ? `のこり${left}つ` : "今日の分は終わり";
   const order = plans.map((s, i) => i).sort((a, b) => (plans[a].doneDay === d) - (plans[b].doneDay === d));
   app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}</p></header>
-    ${plans.length ? order.map(i => card(plans[i], i, d)).join("")
-      : `<div class="empty"><b>テストの日を書いたら、<br>あとは毎日やるだけ。</b><p>何を、どれだけ、いつまで。この3つで、復習まで入った予定ができます。</p></div>`}`;
+    ${plans.length ? (left ? `<p class="how">答えを隠して思い出す。間違えたら、言えるまでもう一回。</p>` : "") + order.map(i => card(plans[i], i, d)).join("")
+      : `<div class="empty"><b>テストの日を書いたら、<br>あとは毎日やるだけ。</b><p>何を、どれだけ、いつまで。この3つで、復習まで入った予定ができます。</p><p>覚えるときは、答えを隠して思い出す。言えなかったら、言えるまでもう一回。</p></div>`}`;
   fresh = null;
 }
 
@@ -278,12 +333,14 @@ app.addEventListener("click", e => {
   if (b) detail(+b.dataset.more);
   const x = e.target.closest("[data-erase]");
   if (x) erase(+x.dataset.erase);
+  const w = e.target.closest("[data-wrong]");
+  if (w) mistakes(+w.dataset.wrong);
 });
 
 function erase(i) {
   if (!plans[i]?.prev) return;
   const sec = plans[i].sec;
-  plans[i] = JSON.parse(plans[i].prev);
+  plans[i] = upgrade(JSON.parse(plans[i].prev));
   if (sec) plans[i].sec = sec;                           // 直した速さは残す
   save(); render(); $("toast").hidden = true;
 }
@@ -330,11 +387,29 @@ $("add").onclick = () => {
   };
 };
 
+// 間違えた番号は、次の日の予定に出す
+function mistakes(i) {
+  const s = plans[i];
+  open("間違えた番号", `<form novalidate><label>番号（例：3、15、40-42）<input id="w" inputmode="text" autocomplete="off" value="${(s.wrong || []).join("、")}"></label>
+    <p class="preview">次の日の予定に「直し」として出ます。</p><button class="primary">残す</button></form>`);
+  sheet.querySelector("form").onsubmit = ev => {
+    ev.preventDefault();
+    const set = new Set();
+    $("w").value.normalize("NFKC").replace(/\s*[-~〜ー]\s*/g, "-").split(/[^0-9-]+/).forEach(part => {
+      const [a, b = a] = part.split("-").map(Number);
+      for (let k = a; k >= 1 && k <= Math.min(b, s.total) && set.size < 200; k++) set.add(k);
+    });
+    s.wrong = [...set].sort((x, y) => x - y);
+    s.wrongDay = num(today()) + 1;
+    save(); render(); sheet.close();
+  };
+}
+
 function detail(i) {
   const s = plans[i], d = num(today());
   const rows = forecast(s, d).map(({ day, p, n }) => {
     const parts = [p.check && `総確認 ${text(p.check)}`, p.fresh && `新しく ${text(p.fresh)}`,
-      p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
+      p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`, p.wrong.length && `直し ${p.wrong.join("、")}`].filter(Boolean);
     return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
   const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
@@ -347,7 +422,7 @@ function detail(i) {
       <label>テストの日<input id="ee" type="date" value="${new Date(s.end * DAY).toISOString().slice(0, 10)}"></label>
       <p class="preview" id="ep" aria-live="polite"></p>
       <button class="primary">この内容に直す</button></form>
-    <p class="preview">総確認は一度覚えた分なので、半分の時間で見積もっています。</p>
+    <p class="preview">復習と総確認は一度覚えた分なので、半分の時間で見積もっています。</p>
     <table>${rows}</table><button class="danger">この勉強を削除</button>`);
   $("sec").onchange = e => { s.sec = +e.target.value; save(); render(); sheet.close(); detail(i); };
   $("openEdit").onclick = () => { $("ed").hidden = !$("ed").hidden; };
