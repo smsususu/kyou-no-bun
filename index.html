@@ -38,6 +38,8 @@ header p { font-size:13px; }
 .amount { font-size:12px; color:var(--soft); margin:4px 0 0 56px; }
 /* はんこ欄 */
 .hold { flex:none; position:relative; width:84px; height:84px; border-radius:50%; border:1px dashed var(--soft); color:var(--soft); font-size:12px; line-height:1.4; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:manipulation; }
+.hold.short { color:var(--red); border-color:var(--red); font-weight:600; animation:shake .3s; }
+@keyframes shake { 25% { translate:-5px 0; } 75% { translate:5px 0; } }
 .hold svg { position:absolute; inset:-4px; width:90px; height:90px; transform:rotate(-90deg); fill:none; stroke:var(--red); stroke-width:3; stroke-dasharray:264; stroke-dashoffset:264; pointer-events:none; transition:stroke-dashoffset .2s; }
 .hold.press svg { stroke-dashoffset:0; transition:stroke-dashoffset .65s linear; }
 .stamp { flex:none; width:84px; height:84px; border-radius:50%; border:3px solid var(--red); color:var(--red); display:grid; place-items:center; font-family:"Hiragino Mincho ProN","Noto Serif JP",serif; font-size:36px; font-weight:600; rotate:-9deg; opacity:.92; }
@@ -67,6 +69,9 @@ label { display:block; font-size:12px; color:var(--soft); margin-bottom:16px; }
 input { display:block; width:100%; height:44px; border-bottom:1px solid var(--ink); color:var(--ink); font-size:20px; font-weight:600; -webkit-appearance:none; appearance:none; }
 input::placeholder { color:var(--rule); }
 select { display:block; width:100%; height:44px; border-bottom:1px solid var(--ink); background:var(--paper); color:var(--ink); font-size:18px; font-weight:600; }
+#openEdit { margin-bottom:12px; }
+#ed { margin-bottom:20px; }
+#ed[hidden] { display:none; }
 .chips { display:flex; gap:22px; margin:-6px 0 16px; }
 .chip { font-size:14px; padding:6px 2px; border-bottom:3px solid transparent; color:var(--soft); }
 .chip[aria-pressed="true"] { color:var(--ink); font-weight:600; border-color:var(--red); }
@@ -159,6 +164,16 @@ function forecast(s, d) {
   return rows;
 }
 
+// 量やテストの日を直す。終わった分はそのまま残す
+function edit(s, name, total, end, d) {
+  const e = num(end);
+  Object.assign(s, { name, total, end: e, finalStart: e - Math.min(7, Math.floor((e - d) * 0.2)) });
+  s.next = Math.min(s.next, total + 1);
+  s.reviews = s.reviews.filter(r => r.from <= total).map(r => ({ ...r, to: Math.min(r.to, total) }));
+  if (s.checked > total) s.checked = 0;
+  return s;
+}
+
 // ---- 画面 ----
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
 const PACE = { "問": 30, "個": 10, "ページ": 180 };
@@ -200,7 +215,7 @@ function card(s, i, d) {
     <div class="body"><div class="jobs">
       ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(amount(p), pace(s))}）</p></div>
-      <button class="hold" data-done="${i}" aria-label="長押しで、できた">長押しで<br>はんこ<svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button></div>
+      <button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button></div>
   </section>`;
 }
 
@@ -259,12 +274,22 @@ function press(el) {
   holding = { el, t: setTimeout(() => { holding = null; complete(+el.dataset.done, el); }, 650) };
 }
 app.addEventListener("pointerdown", e => { const b = e.target.closest(".hold"); if (b) press(b); });
-["pointerup", "pointercancel"].forEach(n => addEventListener(n, release));
+// 早く離したら、長押しだと知らせる
+function tooShort() {
+  if (!holding) return;
+  const el = holding.el;
+  release();
+  el.classList.add("short");
+  el.querySelector("span").textContent = "もっと長く";
+  setTimeout(() => { el.classList.remove("short"); el.querySelector("span").innerHTML = "長押しで<br>はんこ"; }, 1200);
+}
+addEventListener("pointerup", tooShort);
+addEventListener("pointercancel", release);
 addEventListener("scroll", release, { passive: true });
 app.addEventListener("pointerout", e => { if (holding && !holding.el.contains(e.relatedTarget)) release(); });
 app.addEventListener("contextmenu", e => { if (e.target.closest(".hold")) e.preventDefault(); });
 app.addEventListener("keydown", e => { const b = e.target.closest(".hold"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (!e.repeat) press(b); } });
-app.addEventListener("keyup", release);
+app.addEventListener("keyup", tooShort);
 app.addEventListener("click", e => {
   const b = e.target.closest("[data-more]");
   if (b) detail(+b.dataset.more);
@@ -309,8 +334,8 @@ $("add").onclick = () => {
   const preview = () => {
     if (!valid()) return (pv.textContent = "");
     const ns = forecast(create("", +t.value, e.value, today()), num(today())).map(r => r.n);
-    const avg = Math.round(ns.reduce((a, b) => a + b, 0) / ns.length), max = Math.max(...ns);
-    pv.innerHTML = `1日に平均 <strong>${avg}</strong>${unit}（復習こみ）。多い日は${max}${unit}。時間の目安は、平均${took(avg, PACE[unit])}、多い日は${took(max, PACE[unit])}。`
+    const first = ns[0], max = Math.max(...ns);
+    pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(first, PACE[unit])}）。<br>復習がたまる多い日は ${max}${unit}（${took(max, PACE[unit])}）。`
       + (max > 300 ? `<span class="warn">かなり多めです。日を延ばすか、量を分けると楽になります。</span>` : "");
   };
   form.oninput = preview;
@@ -337,8 +362,27 @@ function detail(i) {
   }).join("");
   const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600];
   const label = v => v < 60 ? `${v}秒` : `${v / 60}分`;
-  open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${choices.map(v => `<option value="${v}" ${v === pace(s) ? "selected" : ""}>${label(v)}</option>`).join("")}</select></label><table>${rows}</table><button class="danger">この勉強を削除</button>`);
+  open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${choices.map(v => `<option value="${v}" ${v === pace(s) ? "selected" : ""}>${label(v)}</option>`).join("")}</select></label>
+    <button class="more" id="openEdit">名前・量・テストの日を直す</button>
+    <form id="ed" novalidate hidden>
+      <label>何を<input id="en" maxlength="30" value="${esc(s.name)}"></label>
+      <label>どれだけ（${s.unit}）<input id="et" type="number" inputmode="numeric" min="1" max="100000" value="${s.total}"></label>
+      <label>テストの日<input id="ee" type="date" value="${new Date(s.end * DAY).toISOString().slice(0, 10)}"></label>
+      <p class="preview" id="ep" aria-live="polite"></p>
+      <button class="primary">この内容に直す</button></form>
+    <table>${rows}</table><button class="danger">この勉強を削除</button>`);
   $("sec").onchange = e => { s.sec = +e.target.value; save(); render(); sheet.close(); detail(i); };
+  $("openEdit").onclick = () => { $("ed").hidden = !$("ed").hidden; };
+  $("ed").onsubmit = ev => {
+    ev.preventDefault();
+    const name = $("en").value.trim(), total = +$("et").value, end = $("ee").value;
+    const days = end ? num(end) - d : 0;
+    if (!name || !Number.isInteger(total) || total < 1 || total > 100000 || days < 1 || days > 1095)
+      return ($("ep").innerHTML = `<span class="warn">3つとも入れてください。テストの日は明日から3年以内です。</span>`);
+    edit(s, name, total, end, d);
+    if (s.prev) s.prev = JSON.stringify(edit(JSON.parse(s.prev), name, total, end, d));
+    save(); render(); sheet.close(); detail(i);
+  };
   let armed = false;
   const del = sheet.querySelector(".danger");
   del.onclick = () => {
