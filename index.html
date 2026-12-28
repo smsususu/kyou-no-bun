@@ -227,6 +227,8 @@ const effort = p => size(p.fresh)
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
 const PACE = { "問": 30, "個": 10, "ページ": 180, "章": 1800 };
 const pace = s => s.sec || PACE[s.unit] || 30;
+const paceOptions = now => [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200]
+  .map(v => `<option value="${v}" ${v === now ? "selected" : ""}>${v < 60 ? `${v}秒` : v < 3600 ? `${v / 60}分` : `${v / 3600}時間`}</option>`).join("");
 function took(n, sec) {
   if (!n) return "";
   let m = Math.max(1, Math.round(n * sec / 60));
@@ -347,28 +349,33 @@ $("add").onclick = () => {
     <label>何を<input id="n" maxlength="30" placeholder="学科の問題集" autocomplete="off"></label>
     <label>どれだけ<input id="t" type="number" inputmode="numeric" min="1" max="100000" placeholder="1000"></label>
     <div class="chips">${["問", "個", "ページ", "章"].map(u => `<button type="button" class="chip" aria-pressed="${u === unit}">${u}</button>`).join("")}</div>
+    <label><span id="pl">1${unit}にかかる時間</span><select id="p">${paceOptions(PACE[unit])}</select></label>
     <label>テストの日<input id="e" type="date" min="${min}"></label>
     <p class="preview" id="pv" aria-live="polite"></p>
     <button class="primary">この予定ではじめる</button></form>`);
-  const form = sheet.querySelector("form"), n = $("n"), t = $("t"), e = $("e"), pv = $("pv");
+  const form = sheet.querySelector("form"), n = $("n"), t = $("t"), e = $("e"), pv = $("pv"), p = $("p");
+  let chose = false;                                     // 自分で選んだ時間は単位を変えても残す
+  p.onchange = () => { chose = true; };
   const valid = () => Number.isInteger(+t.value) && +t.value >= 1 && +t.value <= 100000 && e.value && num(e.value) > num(today()) && num(e.value) - num(today()) <= 1095;
   const preview = () => {
     if (!valid()) return (pv.textContent = "");
     const rows = forecast(create("", +t.value, e.value, today()), num(today()));
     const first = rows[0].n, top = rows.reduce((a, r) => effort(r.p) > effort(a.p) ? r : a), max = top.n;
-    pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(first, PACE[unit])}）。<br>復習がたまる多い日は ${max}${unit}（${took(effort(top.p), PACE[unit])}）。`
+    pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(first, +p.value)}）。<br>復習がたまる多い日は ${max}${unit}（${took(effort(top.p), +p.value)}）。`
       + (effort(top.p) > 300 ? `<span class="warn">かなり多めです。日を延ばすか、量を分けると楽になります。</span>` : "");
   };
   form.oninput = preview;
   sheet.querySelectorAll(".chip").forEach(c => c.onclick = () => {
     unit = c.textContent;
+    $("pl").textContent = `1${unit}にかかる時間`;
+    if (!chose) p.value = PACE[unit];
     sheet.querySelectorAll(".chip").forEach(o => o.setAttribute("aria-pressed", o === c));
     preview();
   });
   form.onsubmit = ev => {
     ev.preventDefault();
     if (!n.value.trim() || !valid()) return (pv.innerHTML = `<span class="warn">「何を」「どれだけ」と、明日から3年以内のテストの日を入れてください。</span>`);
-    plans.push({ ...create(n.value.trim(), +t.value, e.value, today()), unit });
+    plans.push({ ...create(n.value.trim(), +t.value, e.value, today()), unit, sec: +p.value });
    
     save(); sheet.close(); render(); scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   };
@@ -381,9 +388,7 @@ function detail(i) {
       p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
     return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
-  const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
-  const label = v => v < 60 ? `${v}秒` : v < 3600 ? `${v / 60}分` : `${v / 3600}時間`;
-  open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${choices.map(v => `<option value="${v}" ${v === pace(s) ? "selected" : ""}>${label(v)}</option>`).join("")}</select></label>
+  open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${paceOptions(pace(s))}</select></label>
     <button class="more" id="openEdit">名前・量・テストの日を直す</button>
     <form id="ed" novalidate hidden>
       <label>何を<input id="en" maxlength="30" value="${esc(s.name)}"></label>
