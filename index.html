@@ -52,7 +52,6 @@ header p { font-size:13px; }
 .finished .text { flex:1; min-width:0; }
 .finished h2 { font-size:16px; font-weight:600; color:var(--soft); overflow-wrap:anywhere; }
 .finished p { font-size:12px; color:var(--soft); }
-.finished .more + .more { margin-left:14px; }
 .empty { margin-top:40px; }
 .empty b { display:block; font-size:21px; font-weight:600; }
 .empty p { color:var(--soft); margin-top:10px; font-size:14px; }
@@ -86,16 +85,12 @@ td:first-child { width:52px; color:var(--soft); }
 td:last-child { white-space:nowrap; padding-left:8px; }
 td small { font-size:11px; color:var(--soft); }
 .danger { width:100%; height:48px; border:1px solid var(--red); color:var(--red); font-size:14px; }
-.toast { position:fixed; left:50%; translate:-50% 0; bottom:calc(84px + env(safe-area-inset-bottom)); background:var(--ink); color:var(--paper); padding:4px 6px 4px 16px; display:flex; align-items:center; gap:8px; white-space:nowrap; font-size:13px; }
-.toast[hidden] { display:none; }
-.toast button { padding:8px 10px; text-decoration:underline; text-underline-offset:3px; }
 @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; } }
 </style>
 </head>
 <body>
 <main id="app"></main>
 <button class="add" id="add">勉強を足す</button>
-<div class="toast" id="toast" role="status" hidden><span>はんこを押しました</span><button id="undo">元に戻す</button></div>
 <dialog id="sheet"></dialog>
 <script>
 // ---- 計算（画面と無関係な部分） ----
@@ -159,24 +154,22 @@ function upgrade(s) {
 function plan(s, d) {
   if (d >= s.end) return { over: true };
   const left = s.end - d;
-  const wrong = s.wrong?.length && d >= s.wrongDay ? s.wrong : [];
   if (d >= s.finalStart && s.next > s.total) {
     const from = s.checked >= s.total ? 0 : s.checked;
     const n = Math.ceil((s.total - from) / left);
-    return { left, wrong, fresh: null, reviews: [], check: [from + 1, from + n] };
+    return { left, fresh: null, reviews: [], check: [from + 1, from + n] };
   }
   const { cap, fresh } = level(s, d);                   // サボると自動で組み直る
   let sum = 0;                                          // たまった復習は古い順に、1日の量まで
   const reviews = s.reviews.filter(r => r.left[0] <= d).sort((a, b) => a.left[0] - b.left[0])
     .filter(r => { const n = (r.to - r.from + 1) * AGAIN; if (sum && sum + n > cap) return false; sum += n; return true; });
-  return { left, wrong, check: null,
+  return { left, check: null,
            fresh: fresh > 0 ? [s.next, s.next + fresh - 1] : null, reviews };
 }
 
 function done(s, d) {
   const p = plan(s, d);
   if (p.over) return s;
-  if (p.wrong.length) s.wrong = [];
   if (p.check) {
     s.checked = p.check[1];
   } else {
@@ -202,7 +195,7 @@ function join(rs) {
 }
 
 const size = r => r ? r[1] - r[0] + 1 : 0;
-const amount = p => (p.wrong?.length || 0) + size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0);
+const amount = p => size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0);
 
 // 毎日やった場合の、d日以降の予定
 function forecast(s, d) {
@@ -223,14 +216,13 @@ function edit(s, name, total, end, d) {
   s.next = Math.min(s.next, total + 1);
   s.reviews = s.reviews.filter(r => r.from <= total).map(r => ({ ...r, to: Math.min(r.to, total),
     left: r.learn == null ? r.left : schedule(r.learn, s.finalStart).filter(x => x >= d) })).filter(r => r.left.length);
-  if (s.wrong) s.wrong = s.wrong.filter(x => x <= total);
   if (s.checked > total) s.checked = 0;
   return s;
 }
 
 // ---- 画面 ----
 // 時間の目安：新しい分と直しは1回分、復習と総確認は半分
-const effort = p => size(p.fresh) + (p.wrong?.length || 0)
+const effort = p => size(p.fresh)
   + (size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0)) * AGAIN;
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
 const PACE = { "問": 30, "個": 10, "ページ": 180, "章": 1800 };
@@ -250,7 +242,7 @@ const iso = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "
 const today = () => new URLSearchParams(location.search).get("date") || iso(new Date()); // ?date= で別の日を試せる
 const short = d => { const x = new Date(d * DAY); return `${x.getUTCMonth() + 1}/${x.getUTCDate()}`; };
 const text = r => r[0] === r[1] ? `${r[0]}` : `${r[0]}〜${r[1]}`;
-let plans = [], fresh = null, stamped = null, timer;
+let plans = [], fresh = null;
 try { plans = (JSON.parse(localStorage.getItem(KEY)) || []).map(upgrade); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(plans)); } catch {} };
 
@@ -261,7 +253,7 @@ function card(s, i, d) {
   if (p.over || s.doneDay === d || amount(p) === 0) {
     const note = p.over ? "テストの日を過ぎました" : s.doneDay === d ? `今日はおわり。あと${p.left}日` : `今日はお休み。あと${p.left}日`;
     const mark = s.doneDay === d && !p.over ? '<div class="stamp">済</div>' : "";
-    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}${mark && s.prev ? `<button class="more" data-erase="${i}">はんこを消す</button><button class="more" data-wrong="${i}">間違えた番号を残す${s.wrong?.length ? `（${s.wrong.length}）` : ""}</button>` : ""}</div>${mark}</section>`;
+    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}</div>${mark && s.prev ? `<button class="more" data-erase="${i}">はんこを消す</button>` : ""}${mark}</section>`;
   }
   const review = join(p.reviews).map(text).join("、");
   const missed = s.start < d && s.doneDay !== d - 1 && amount(plan(s, d - 1)) > 0;
@@ -270,7 +262,7 @@ function card(s, i, d) {
     <div class="top"><h2>${esc(s.name)}</h2><span class="days">あと${p.left}日</span>${more(i)}</div>
     ${missed ? `<p class="moved">昨日の分は、今日からの予定に組み直しました</p>` : ""}
     <div class="body"><div class="jobs">
-      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}${p.wrong.length ? job("直し", p.wrong.join("、"), true) : ""}
+      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
       <button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button></div>
   </section>`;
@@ -291,10 +283,8 @@ function render() {
 function complete(i, button) {
   const d = num(today());
   const { prev, ...before } = plans[i];
-  done(plans[i], d); plans[i].prev = JSON.stringify(before); save(); fresh = stamped = i; render();
+  done(plans[i], d); plans[i].prev = JSON.stringify(before); save(); fresh = i; render();
   pon();
-  $("toast").hidden = false;
-  clearTimeout(timer); timer = setTimeout(() => $("toast").hidden = true, 5000);
 }
 
 // 手ごたえ：振動（使える端末だけ）。押している間「ブーン」、押せたら「ポン」
@@ -333,8 +323,6 @@ app.addEventListener("click", e => {
   if (b) detail(+b.dataset.more);
   const x = e.target.closest("[data-erase]");
   if (x) erase(+x.dataset.erase);
-  const w = e.target.closest("[data-wrong]");
-  if (w) mistakes(+w.dataset.wrong);
 });
 
 function erase(i) {
@@ -342,9 +330,8 @@ function erase(i) {
   const sec = plans[i].sec;
   plans[i] = upgrade(JSON.parse(plans[i].prev));
   if (sec) plans[i].sec = sec;                           // 直した速さは残す
-  save(); render(); $("toast").hidden = true;
+  save(); render();
 }
-$("undo").onclick = () => erase(stamped);
 
 function open(title, body) {
   sheet.innerHTML = `<div class="sheet"><div class="head"><h2>${title}</h2><button class="close" type="button">閉じる</button></div>${body}</div>`;
@@ -382,34 +369,16 @@ $("add").onclick = () => {
     ev.preventDefault();
     if (!n.value.trim() || !valid()) return (pv.innerHTML = `<span class="warn">「何を」「どれだけ」と、明日から3年以内のテストの日を入れてください。</span>`);
     plans.push({ ...create(n.value.trim(), +t.value, e.value, today()), unit });
-    stamped = null; $("toast").hidden = true;
+   
     save(); sheet.close(); render(); scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   };
 };
-
-// 間違えた番号は、次の日の予定に出す
-function mistakes(i) {
-  const s = plans[i];
-  open("間違えた番号", `<form novalidate><label>番号（例：3、15、40-42）<input id="w" inputmode="text" autocomplete="off" value="${(s.wrong || []).join("、")}"></label>
-    <p class="preview">次の日の予定に「直し」として出ます。</p><button class="primary">残す</button></form>`);
-  sheet.querySelector("form").onsubmit = ev => {
-    ev.preventDefault();
-    const set = new Set();
-    $("w").value.normalize("NFKC").replace(/\s*[-~〜ー]\s*/g, "-").split(/[^0-9-]+/).forEach(part => {
-      const [a, b = a] = part.split("-").map(Number);
-      for (let k = a; k >= 1 && k <= Math.min(b, s.total) && set.size < 200; k++) set.add(k);
-    });
-    s.wrong = [...set].sort((x, y) => x - y);
-    s.wrongDay = num(today()) + 1;
-    save(); render(); sheet.close();
-  };
-}
 
 function detail(i) {
   const s = plans[i], d = num(today());
   const rows = forecast(s, d).map(({ day, p, n }) => {
     const parts = [p.check && `総確認 ${text(p.check)}`, p.fresh && `新しく ${text(p.fresh)}`,
-      p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`, p.wrong.length && `直し ${p.wrong.join("、")}`].filter(Boolean);
+      p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
     return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
   const choices = [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
@@ -440,7 +409,7 @@ function detail(i) {
   const del = sheet.querySelector(".danger");
   del.onclick = () => {
     if (!armed) { armed = true; return (del.textContent = "もう一度押すと削除します"); }
-    plans.splice(i, 1); stamped = null; $("toast").hidden = true; save(); sheet.close(); render();
+    plans.splice(i, 1); save(); sheet.close(); render();
   };
 }
 
