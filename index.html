@@ -193,7 +193,7 @@ function render() {
   const left = live.filter(s => s.doneDay !== d).length;
   const status = !plans.length ? "" : left ? `のこり${left}つ` : "今日の分は終わり";
   const order = plans.map((s, i) => i).sort((a, b) => (plans[a].doneDay === d) - (plans[b].doneDay === d));
-  app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}</p></header>
+  app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}<button class="more" data-sound aria-pressed="${sound}">音 ${sound ? "あり" : "なし"}</button></p></header>
     ${plans.length ? order.map(i => card(plans[i], i, d)).join("")
       : `<div class="empty"><b>テストの日を書いたら、<br>あとは毎日やるだけ。</b><p>何を、どれだけ、いつまで。この3つで、復習まで入った予定ができます。</p></div>`}`;
   fresh = null;
@@ -203,17 +203,42 @@ function complete(i, button) {
   const d = num(today());
   undo = { i, before: JSON.stringify(plans[i]) };
   done(plans[i], d); save(); fresh = i; render();
-  navigator.vibrate?.(20);
+  pon();
   $("toast").hidden = false;
   clearTimeout(timer); timer = setTimeout(() => $("toast").hidden = true, 5000);
 }
 
+// 手ごたえ：振動（使える端末だけ）と音。押している間「ブーン」、押せたら「ポン」
+const SOUND = "kyou-no-bun-sound";
+let sound = true, ac = null, hum = null;
+try { sound = localStorage.getItem(SOUND) !== "off"; } catch {}
+function audio() {
+  if (!sound) return null;
+  try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== "running") ac.resume(); } catch { return null; }
+  return ac;
+}
+function tone(type, from, to, volume, sec) {
+  const a = audio(); if (!a) return null;
+  const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
+  o.type = type;
+  o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + sec);
+  g.gain.setValueAtTime(volume, t); g.gain.exponentialRampToValueAtTime(.001, t + sec + .05);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t + sec + .06);
+  return o;
+}
+function buzz() { navigator.vibrate?.(650); hum = tone("sawtooth", 70, 130, .09, .65); }
+function quiet() { navigator.vibrate?.(0); try { hum?.stop(); } catch {} hum = null; }
+function pon() { quiet(); navigator.vibrate?.(70); tone("sine", 320, 70, .6, .16); }
+// iPhoneは指を離した操作のあとでないと音を出せないので、最初のタッチで準備する
+["touchend", "click"].forEach(n => addEventListener(n, audio, { passive: true }));
+
 // 長押し（指・マウス・Enterキー）
 let holding = null;
-const release = () => { if (holding) { clearTimeout(holding.t); holding.el.classList.remove("press"); holding = null; } };
+const release = () => { if (holding) { clearTimeout(holding.t); holding.el.classList.remove("press"); holding = null; quiet(); } };
 function press(el) {
   release();
   el.classList.add("press");
+  buzz();
   holding = { el, t: setTimeout(() => { holding = null; complete(+el.dataset.done, el); }, 650) };
 }
 app.addEventListener("pointerdown", e => { const b = e.target.closest(".hold"); if (b) press(b); });
@@ -223,7 +248,16 @@ app.addEventListener("pointerout", e => { if (holding && !holding.el.contains(e.
 app.addEventListener("contextmenu", e => { if (e.target.closest(".hold")) e.preventDefault(); });
 app.addEventListener("keydown", e => { const b = e.target.closest(".hold"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (!e.repeat) press(b); } });
 app.addEventListener("keyup", release);
-app.addEventListener("click", e => { const b = e.target.closest("[data-more]"); if (b) detail(+b.dataset.more); });
+app.addEventListener("click", e => {
+  const b = e.target.closest("[data-more]");
+  if (b) detail(+b.dataset.more);
+  if (e.target.closest("[data-sound]")) {
+    sound = !sound;
+    try { localStorage.setItem(SOUND, sound ? "on" : "off"); } catch {}
+    if (sound) pon();
+    render();
+  }
+});
 
 $("undo").onclick = () => {
   if (!undo) return;
