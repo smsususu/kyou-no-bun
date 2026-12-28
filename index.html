@@ -32,7 +32,6 @@ header p { font-size:13px; }
 .count { font-size:14px; }
 .count strong { font-family:"DIN Condensed","Arial Narrow",sans-serif; font-size:64px; line-height:1.1; }
 input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent-color:var(--red); margin-bottom:14px; }
-.how { font-size:12px; color:var(--soft); margin-top:10px; }
 .moved { font-size:12px; color:var(--red); margin-top:4px; }
 .body { display:flex; align-items:center; gap:14px; margin-top:8px; }
 .jobs { flex:1; min-width:0; }
@@ -56,9 +55,6 @@ input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent
 .finished .text { flex:1; min-width:0; }
 .finished h2 { font-size:16px; font-weight:600; color:var(--soft); overflow-wrap:anywhere; }
 .finished p { font-size:12px; color:var(--soft); }
-.empty { margin-top:40px; }
-.empty b { display:block; font-size:21px; font-weight:600; }
-.empty p { color:var(--soft); margin-top:10px; font-size:14px; }
 .add { position:fixed; left:50%; bottom:calc(18px + env(safe-area-inset-bottom)); translate:-50% 0; width:min(416px,calc(100% - 44px)); height:54px; background:var(--paper); border:2px solid var(--ink); font-size:15px; font-weight:600; }
 .add:active { background:var(--ink); color:var(--paper); }
 dialog { border:0; border-top:3px solid var(--ink); padding:0; background:var(--paper); color:var(--ink); width:100%; max-width:460px; max-height:92dvh; margin:auto auto 0; overscroll-behavior:contain; }
@@ -313,8 +309,7 @@ function render() {
   const status = !plans.length ? "" : left ? `のこり${left}つ` : "今日の分は終わり";
   const order = plans.map((s, i) => i).sort((a, b) => (plans[a].doneDay === d) - (plans[b].doneDay === d));
   app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}</p></header>
-    ${plans.length ? (left ? `<p class="how">答えを隠して思い出す。間違えたら、言えるまでもう一回。</p>` : "") + order.map(i => card(plans[i], i, d)).join("")
-      : `<div class="empty"><b>テストの日を書いたら、<br>あとは毎日やるだけ。</b><p>何を、どれだけ、いつまで。この3つで、復習まで入った予定ができます。</p><p>覚えるときは、答えを隠して思い出す。言えなかったら、言えるまでもう一回。</p></div>`}`;
+    ${plans.length ? order.map(i => card(plans[i], i, d)).join("") : ""}`;
   fresh = null;
 }
 
