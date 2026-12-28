@@ -65,6 +65,7 @@ dialog { border:0; border-top:3px solid var(--ink); padding:0; background:var(--
 dialog[open] { animation:up .22s ease-out; }
 dialog::backdrop { background:#0007; }
 @keyframes up { from { translate:0 40px; opacity:0; } }
+.sheet:focus { outline:none; }
 .sheet { padding:18px 22px calc(24px + env(safe-area-inset-bottom)); }
 .sheet .head { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; }
 .sheet h2 { font-size:17px; font-weight:600; overflow-wrap:anywhere; }
@@ -299,7 +300,7 @@ function card(s, i, d) {
     <div class="top"><h2>${esc(s.name)}</h2><span class="days">あと${p.left}日</span>${more(i)}</div>
     ${missed ? `<p class="moved">昨日の分は、今日からの予定に組み直しました</p>` : ""}
     <div class="body"><div class="jobs">
-      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
+      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新出", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
       <div class="side"><button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button>${amount(p) > 1 ? `<button class="more" data-part="${i}">途中まで</button>` : ""}</div></div>
   </section>`;
@@ -376,6 +377,7 @@ function open(title, body) {
   sheet.innerHTML = `<div class="sheet"><div class="head"><h2>${title}</h2><button class="close" type="button">閉じる</button></div>${body}</div>`;
   sheet.querySelector(".close").onclick = () => sheet.close();
   sheet.showModal();
+  const top = sheet.querySelector(".sheet"); top.tabIndex = -1; top.focus({ preventScroll: true });
 }
 sheet.addEventListener("click", e => { if (e.target === sheet) sheet.close(); });
 
@@ -422,7 +424,7 @@ function halfway(i) {
   const s = plans[i], d = num(today()), n = amount(plan(s, d));
   open("どこまでできた？", `<p class="count"><strong id="kv"></strong>／${n}${s.unit}</p>
     <input id="k" type="range" min="1" max="${n - 1}" value="${Math.floor(n / 2)}" aria-label="できた数">
-    <p class="preview">復習、新しくの順に数えます。残りは次の日から割り直します。</p>
+    <p class="preview">復習、新出の順に数えます。残りは次の日から割り直します。</p>
     <button class="primary" id="keep">この数で記録する</button>`);
   const k = $("k"), show = () => $("kv").textContent = k.value;
   k.oninput = show; show();
@@ -437,7 +439,7 @@ function halfway(i) {
 function detail(i) {
   const s = plans[i], d = num(today());
   const rows = forecast(s, d).map(({ day, p, n }) => {
-    const parts = [p.check && `総確認 ${text(p.check)}`, p.fresh && `新しく ${text(p.fresh)}`,
+    const parts = [p.check && `総確認 ${text(p.check)}`, p.fresh && `新出 ${text(p.fresh)}`,
       p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
     return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
