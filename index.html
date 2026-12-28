@@ -28,6 +28,10 @@ header p { font-size:13px; }
 .top h2 { flex:1; font-size:16px; font-weight:600; overflow-wrap:anywhere; }
 .days { font-size:12px; color:var(--soft); white-space:nowrap; }
 .more { font-size:12px; color:var(--soft); text-decoration:underline; text-underline-offset:3px; padding:6px 0 6px 6px; white-space:nowrap; }
+.side { display:flex; flex-direction:column; align-items:center; gap:4px; }
+.count { font-size:14px; }
+.count strong { font-family:"DIN Condensed","Arial Narrow",sans-serif; font-size:64px; line-height:1.1; }
+input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent-color:var(--red); margin-bottom:14px; }
 .how { font-size:12px; color:var(--soft); margin-top:10px; }
 .moved { font-size:12px; color:var(--red); margin-top:4px; }
 .body { display:flex; align-items:center; gap:14px; margin-top:8px; }
@@ -182,6 +186,36 @@ function done(s, d) {
     }
   }
   s.doneDay = d;
+  delete s.part;
+  return s;
+}
+
+// 途中まで：できた数だけ進めて、残りは次の日からの予定に回す
+function partial(s, d, k) {
+  const p = plan(s, d);
+  if (p.over) return s;
+  const n = amount(p);
+  let rest = k;
+  [...p.reviews].sort((a, b) => a.from - b.from).forEach(r => {
+    const m = Math.min(rest, r.to - r.from + 1);
+    if (!m) return;
+    rest -= m;
+    if (m < r.to - r.from + 1) {                        // 残りは期限切れのまま残り、次の日に出る
+      s.reviews.push({ ...r, from: r.from + m, left: [...r.left] });
+      r.to = r.from + m - 1;
+    }
+    r.left = r.left.filter(x => x > d);
+  });
+  s.reviews = s.reviews.filter(r => r.left.length);
+  if (p.check) s.checked = p.check[0] - 1 + Math.min(rest, size(p.check));
+  const f = Math.min(rest, size(p.fresh));
+  if (f) {
+    const days = schedule(d, s.finalStart);
+    if (days.length) s.reviews.push({ from: s.next, to: s.next + f - 1, learn: d, left: days });
+    s.next += f;
+  }
+  s.doneDay = d;
+  s.part = { day: d, k, n };
   return s;
 }
 
@@ -253,9 +287,10 @@ const more = i => `<button class="more" data-more="${i}">予定</button>`;
 function card(s, i, d) {
   const p = plan(s, d);
   if (p.over || s.doneDay === d || amount(p) === 0) {
-    const note = p.over ? "テストの日を過ぎました" : s.doneDay === d ? `今日はおわり。あと${p.left}日` : `今日はお休み。あと${p.left}日`;
-    const mark = s.doneDay === d && !p.over ? '<div class="stamp">済</div>' : "";
-    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}</div>${mark && s.prev ? `<button class="more" data-erase="${i}">はんこを消す</button>` : ""}${mark}</section>`;
+    const note = p.over ? "テストの日を過ぎました" : s.doneDay === d ? (s.part?.day === d ? `今日は${s.part.k}${s.unit}まで（${s.part.n}${s.unit}中）。残りは明日から` : `今日はおわり。あと${p.left}日`) : `今日はお休み。あと${p.left}日`;
+    const part = s.part?.day === d;
+    const mark = s.doneDay === d && !p.over && !part ? '<div class="stamp">済</div>' : "";
+    return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}</div>${s.doneDay === d && !p.over && s.prev ? `<button class="more" data-erase="${i}">${part ? "取り消す" : "はんこを消す"}</button>` : ""}${mark}</section>`;
   }
   const review = join(p.reviews).map(text).join("、");
   const missed = s.start < d && s.doneDay !== d - 1 && amount(plan(s, d - 1)) > 0;
@@ -266,7 +301,7 @@ function card(s, i, d) {
     <div class="body"><div class="jobs">
       ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新しく", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
-      <button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button></div>
+      <div class="side"><button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button>${amount(p) > 1 ? `<button class="more" data-part="${i}">途中まで</button>` : ""}</div></div>
   </section>`;
 }
 
@@ -325,6 +360,8 @@ app.addEventListener("click", e => {
   if (b) detail(+b.dataset.more);
   const x = e.target.closest("[data-erase]");
   if (x) erase(+x.dataset.erase);
+  const h = e.target.closest("[data-part]");
+  if (h) halfway(+h.dataset.part);
 });
 
 function erase(i) {
@@ -380,6 +417,22 @@ $("add").onclick = () => {
     save(); sheet.close(); render(); scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   };
 };
+
+function halfway(i) {
+  const s = plans[i], d = num(today()), n = amount(plan(s, d));
+  open("どこまでできた？", `<p class="count"><strong id="kv"></strong>／${n}${s.unit}</p>
+    <input id="k" type="range" min="1" max="${n - 1}" value="${Math.floor(n / 2)}" aria-label="できた数">
+    <p class="preview">復習、新しくの順に数えます。残りは次の日から割り直します。</p>
+    <button class="primary" id="keep">この数で記録する</button>`);
+  const k = $("k"), show = () => $("kv").textContent = k.value;
+  k.oninput = show; show();
+  $("keep").onclick = () => {
+    const { prev, ...before } = s;
+    const snapshot = JSON.stringify(before);
+    partial(s, d, +k.value); s.prev = snapshot;
+    save(); render(); sheet.close();
+  };
+}
 
 function detail(i) {
   const s = plans[i], d = num(today());
