@@ -203,6 +203,9 @@ function level(s, d) {
   // 直前に新しい分がたくさん残ったら、総確認の日を少し譲って1日に固まるのを防ぐ
   if (s.next <= s.total && s.finalStart - d < s.end - s.finalStart)
     for (let F = best.F; F < s.end && best.cap > s.total * 0.25; F++) { const t = at(F, true); if (t.cap < best.cap) best = t; }
+  // 休んだあと1日に半分を超えるなら、総確認の日をなくして前日まで分ける
+  const skipped = d - (s.start ?? d) > (s.did || 0);
+  if (skipped && s.next <= s.total && best.cap > s.total * 0.5 && best.F < s.end) { const t = at(s.end, true); if (t.cap < best.cap) best = t; }
   return walk(s, d, best.F, best.cap, best.tight);
 }
 
@@ -350,7 +353,7 @@ const more = i => `<button class="more" data-more="${i}">予定</button>`;
 function card(s, i, d) {
   const p = plan(s, d);
   if (p.over || s.doneDay === d || amount(p) === 0) {
-    const note = p.over ? "テストの日を過ぎました" : s.doneDay === d ? (s.part?.day === d ? `今日は${s.part.k}${s.unit}まで（${s.part.n}${s.unit}中）。残りは明日から` : `今日はおわり。あと${p.left}日`) : `今日はお休み。あと${p.left}日`;
+    const note = p.over ? (d === s.end ? "今日がテストです" : "テストの日を過ぎました") : s.doneDay === d ? (s.part?.day === d ? `今日は${s.part.k}${s.unit}まで（${s.part.n}${s.unit}中）。残りは明日から` : `今日はおわり。あと${p.left}日`) : `今日はお休み。あと${p.left}日`;
     const part = s.part?.day === d;
     const mark = s.doneDay === d && !p.over && !part ? '<div class="stamp">済</div>' : "";
     return `<section class="card finished ${fresh === i ? "fresh" : ""}"><div class="text"><h2>${esc(s.name)}</h2><p>${note}</p>${more(i)}</div>${s.doneDay === d && !p.over && s.prev ? `<button class="more" data-erase="${i}">${part ? "取り消す" : "はんこを消す"}</button>` : ""}${mark}</section>`;
@@ -489,7 +492,7 @@ function halfway(i) {
   const s = plans[i], d = num(today()), n = amount(plan(s, d));
   open("どこまでできた？", `<p class="count"><strong id="kv"></strong>／${n}${s.unit}</p>
     <input id="k" type="range" min="1" max="${n - 1}" value="${Math.floor(n / 2)}" aria-label="できた数">
-    <p class="preview">復習、新出の順に数えます。残りは次の日から割り直します。</p>
+    <p class="preview">${plan(s, d).check ? "番号の順" : "復習、新出の順"}に数えます。残りは次の日から割り直します。</p>
     <button class="primary" id="keep">この数で記録する</button>`);
   const k = $("k"), show = () => $("kv").textContent = k.value;
   k.oninput = show; show();
