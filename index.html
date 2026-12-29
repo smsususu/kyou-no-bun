@@ -43,6 +43,8 @@ input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent
 .job.check small { width:auto; }
 .job.check b { display:block; white-space:nowrap; line-height:1.15; }
 .job.check ~ .amount { margin-left:0; }
+.total { display:flex; justify-content:space-between; align-items:baseline; margin:14px 0 0; font-size:13px; }
+.total strong { font-size:20px; }
 .amount { font-size:12px; color:var(--soft); margin:4px 0 0 56px; }
 /* はんこ欄 */
 .hold { flex:none; position:relative; width:84px; height:84px; border-radius:50%; border:1px dashed var(--soft); color:var(--soft); font-size:12px; line-height:1.4; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:manipulation; }
@@ -506,7 +508,9 @@ function halfway(i) {
 
 function detail(i) {
   const s = plans[i], d = num(today());
-  const rows = forecast(s, d).map(({ day, p, n }) => {
+  const ahead = forecast(s, d);
+  const whole = ahead.reduce((a, r) => a + effort(r.p), 0) * pace(s);
+  const rows = ahead.map(({ day, p, n }) => {
     const [quick, solve] = parts(p);
     const jobs = [quick && `さっと確認 ${text(quick)}`, solve && `解き直し ${text(solve)}`, p.fresh && `新出 ${text(p.fresh)}`,
       p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
@@ -521,7 +525,7 @@ function detail(i) {
       <p class="preview" id="ep" aria-live="polite"></p>
       <button class="primary">この内容に直す</button></form>
     <p class="preview">テスト直前は総確認です。「さっと確認」は、すぐ言えたら次へ進み、出てこなかったものだけ解き直します。時間の目安は、復習と解き直しが初めての半分、さっと確認が5分の1です。</p>
-    <table>${rows}</table><button class="danger">この勉強を削除</button>`);
+    <table>${rows}</table>${whole ? `<p class="total">テストまで合計<strong>${took(whole, 1)}</strong></p>` : ""}<button class="danger">この勉強を削除</button>`);
   $("sec").onchange = e => { s.sec = +e.target.value; save(); render(); sheet.close(); detail(i); };
   $("openEdit").onclick = () => { $("ed").hidden = !$("ed").hidden; };
   $("ed").onsubmit = ev => {
