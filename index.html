@@ -112,57 +112,144 @@ input:focus, select:focus, input:focus-visible, select:focus-visible { outline:n
 <dialog id="sheet"></dialog>
 <script>
 // ---- 計算（画面と無関係な部分） ----
+// 決まりの数字は、記憶の模型2種類（FSRS-6と間隔効果のACT-R）で比べて選んだもの
 const DAY = 86400000;
 const num = s => Date.parse(s + "T00:00:00Z") / DAY;
+const size = r => r ? r[1] - r[0] + 1 : 0;
+const len = r => r.to - r.from + 1;
+const amount = p => size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + len(r), 0);
+
+// 覚え直しは初回よりずっと短い時間で済むので、復習と総確認は半分の手間で数える
+const AGAIN = 0.5;
+// 最後は総確認だけの日にする（全体の2割、長くて7日。3日以上あれば必ず1日は取る）
+const finalDays = days => days < 3 ? 0 : Math.max(1, Math.min(7, Math.floor(days * 0.2)));
 
 function create(name, total, end, today, had = 0) {
-  const days = num(end) - num(today);
-  const finalDays = Math.min(7, Math.floor(days * 0.2)); // 最後は総確認だけ
-  const s = { name, total, end: num(end), finalStart: num(end) - finalDays,
-              next: had + 1, reviews: [], checked: 0, doneDay: null, start: num(today) };
-  // アプリの前に済ませた分：総確認の前に1回ずつ復習するよう、日を分けて入れる
-  const len = Math.max(1, s.finalStart - s.start), block = Math.ceil(had / len);
-  for (let i = 0; i < len && i * block < had; i++)
-    s.reviews.push({ from: i * block + 1, to: Math.min(had, (i + 1) * block), left: [s.start + i] });
+  const d = num(today), e = num(end);
+  const s = { name, total, end: e, finalStart: e - finalDays(e - d), next: had + 1, reviews: [], checked: 0,
+              doneDay: null, start: d, last: d - 1, did: 0, missed: 0 };
+  spread(s, 1, had, d);                                 // アプリの前に済ませた分
   return s;
 }
 
 // 復習の日：翌日に1回、あとはテストまでの長さに合わせて広げる（最後は総確認が受け持つ）
-function schedule(learn, finalStart) {
-  const span = finalStart - learn;
+const GAPS = {};                                        // 同じ長さは使い回す
+function gaps(span) {
+  if (GAPS[span]) return GAPS[span];
   const at = span <= 10 ? [.5] : span <= 30 ? [.2, .5] : span <= 90 ? [.15, .4, .7] : [.07, .18, .35, .55, .78];
   const days = [1];
   at.forEach(f => days.push(Math.max(days[days.length - 1] + 2, Math.round(span * f))));
-  return days.filter(x => x < span).map(x => learn + x);
+  return GAPS[span] = days.filter(x => x < span);
+}
+const schedule = (learn, F) => gaps(F - learn).map(x => learn + x);
+
+// もう覚えた分の復習を、日を分けて入れる（1回と、間をあけてもう1回）
+function spread(s, from, to, d) {
+  if (to < from) return;
+  const days = Math.max(1, s.finalStart - d), block = Math.ceil((to - from + 1) / days);
+  for (let i = 0; from + i * block <= to; i++)
+    s.reviews.push({ from: from + i * block, to: Math.min(to, from + (i + 1) * block - 1),
+                     left: [d + i, ...schedule(d + i, s.finalStart).slice(1).slice(-1)] });
 }
 
-// 覚え直しは初回よりずっと短い時間で済むので、復習と総確認は半分の手間で数える
-const AGAIN = 0.5;
+// 休みぐせ：これまで手をつけた日の割合。続けて休んだ分は1回の休みにつき2日までしか数えない
+function habit(s, d) {
+  if (s.last == null) return 1;
+  const missed = s.missed + Math.min(2, Math.max(0, d - 1 - s.last));
+  return (s.did + 5) / (s.did + missed + 5);
+}
 
-// 1日の量をならす：復習もこみで、全部を入れきれる「いちばん低い1日の量」を探す
-function level(s, d) {
-  const rest = Math.max(0, s.total - s.next + 1);
-  const full = Math.max(1, s.finalStart - d);           // 総確認の前までの日数
-  const len = Math.max(1, full - 1);                    // 新しい分を入れきる日数
-  const most = Math.ceil(rest / len * 2);             // 新しい分が特定の日に固まらないように
-  const due = new Array(full).fill(0);
-  s.reviews.forEach(r => new Set(r.left.map(x => Math.max(0, x - d))).forEach(i => { if (i < full) due[i] += (r.to - r.from + 1) * AGAIN; }));
-  const run = cap => {
-    const load = due.slice();
-    let left = rest, first = 0;
-    for (let i = 0; i < len && left > 0; i++) {
-      const days = [i, ...schedule(d + i, s.finalStart).map(x => x - d)].filter(x => x < full);
-      const rate = k => k ? AGAIN : 1;                   // k=0は新しく覚える日
-      const n = Math.max(0, Math.min(left, most, ...days.map((x, k) => Math.floor((cap - load[x]) / rate(k)))));
-      days.forEach((x, k) => load[x] += n * rate(k));
+// 1日の量を cap までにして、d日から総確認の前日（F-1）までに新しい分を入れきれるか試す
+function walk(s, d, F, cap, tight) {
+  const days = F - d, rest = s.total - s.next + 1, usual = habit(s, d);
+  const newDays = tight || (F < s.end && s.end - s.start <= 4) ? days : Math.max(1, days - 1);
+  const most = Math.ceil(rest / newDays * 2 / usual);   // 新しい分が特定の日に固まらないように
+  const due = new Array(days).fill(0);
+  s.reviews.forEach(r => new Set(r.left.map(x => Math.max(0, x - d))).forEach(i => { if (i < days) due[i] += len(r) * AGAIN; }));
+  let left = rest, first = 0, review = 0, back = 0;
+  for (let i = 0; i < days; i++) {
+    const room = i ? cap * usual : cap, want = back + due[i], did = Math.min(want, room);
+    back = F === s.end ? want - did : 0;                // 総確認がない短い予定では、復習も残さない
+    if (i === 0) review = did;
+    if (i < newDays && left > 0 && want <= room) {
+      const later = gaps(days - i);
+      let n = Math.min(left, most, Math.floor(room - did));
+      for (const x of later) n = Math.min(n, Math.floor((cap * usual - due[i + x]) / AGAIN));
+      n = Math.max(0, n);
+      for (const x of later) due[i + x] += n * AGAIN;
       left -= n;
       if (i === 0) first = n;
     }
-    return { ok: left <= 0, first };
+  }
+  return { ok: left <= 0 && back <= 0, first, review };
+}
+
+// 全部を入れきれる「いちばん低い1日の量」を探す。サボっても毎日ここで組み直る
+function level(s, d) {
+  const at = (F, tight) => {
+    let lo = F < s.end ? Math.ceil(s.total * AGAIN / (s.end - F)) : 1, hi = s.total * 8;   // 総確認の量より下げても意味がない
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (walk(s, d, F, mid, tight).ok) hi = mid; else lo = mid + 1; }
+    return { cap: lo, F, tight };
   };
-  let lo = s.end > s.finalStart ? Math.ceil(s.total * AGAIN / (s.end - s.finalStart)) : 1, hi = s.total * 6;   // 総確認の量より下げても意味がない
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (run(mid).ok) hi = mid; else lo = mid + 1; }
-  return { cap: lo, fresh: run(lo).first };
+  let best = at(Math.max(s.finalStart, d + 1), false);
+  // 直前に新しい分がたくさん残ったら、総確認の日を少し譲って1日に固まるのを防ぐ
+  if (s.next <= s.total && s.finalStart - d < s.end - s.finalStart)
+    for (let F = best.F; F < s.end && best.cap > s.total * 0.25; F++) { const t = at(F, true); if (t.cap < best.cap) best = t; }
+  return walk(s, d, best.F, best.cap, best.tight);
+}
+
+function plan(s, d) {
+  if (d >= s.end) return { over: true };
+  const left = s.end - d;
+  if (d >= s.finalStart && s.next > s.total) {
+    const from = s.checked >= s.total ? 0 : s.checked;
+    return { left, fresh: null, reviews: [], check: [from + 1, from + Math.ceil((s.total - from) / left)] };
+  }
+  const { first, review } = level(s, d);
+  let room = Math.round(review / AGAIN);                // たまった復習は古い順に、1日の量まで
+  const reviews = [];
+  s.reviews.filter(r => r.left[0] <= d).sort((a, b) => a.left[0] - b.left[0] || a.from - b.from).forEach(r => {
+    const n = Math.min(room, len(r));
+    if (n > 0) { reviews.push({ from: r.from, to: r.from + n - 1 }); room -= n; }
+  });
+  return { left, check: null, fresh: first > 0 ? [s.next, s.next + first - 1] : null, reviews: reviews.sort((a, b) => a.from - b.from) };
+}
+
+// a〜bを復習した。遅れていたら、次からの復習も残りの日数に合わせてずらす
+function reviewed(s, a, b, d) {
+  const out = [], F = s.finalStart;
+  s.reviews.forEach(r => {
+    const x = Math.max(a, r.from), y = Math.min(b, r.to), was = r.left[0];
+    if (x > y || was > d) return out.push(r);
+    if (r.from < x) out.push({ ...r, to: x - 1 });
+    if (y < r.to) out.push({ ...r, from: y + 1 });
+    let prev = d;
+    const left = r.left.slice(1).map(t =>
+      prev = Math.max(F > was ? d + Math.round((t - was) * (F - d) / (F - was)) : t, prev + Math.min(2, t - was))).filter(t => t < F);
+    if (left.length) out.push({ ...r, from: x, to: y, left });
+  });
+  s.reviews = out;
+}
+
+// 今日の分を記録する。kがあれば途中まで（復習、新出の順に数える）
+function done(s, d, k = Infinity) {
+  const p = plan(s, d);
+  if (p.over) return s;
+  let rest = k;
+  p.reviews.forEach(r => { const m = Math.min(rest, len(r)); rest -= m; if (m) reviewed(s, r.from, r.from + m - 1, d); });
+  if (p.check) s.checked = p.check[0] - 1 + Math.min(rest, size(p.check));
+  const f = Math.min(rest, size(p.fresh));
+  if (f) {
+    const left = schedule(d, Math.max(s.finalStart, d + 1));
+    if (left.length) s.reviews.push({ from: s.next, to: s.next + f - 1, learn: d, left });
+    s.next += f;
+  }
+  s.missed = (s.missed || 0) + (s.last == null ? 0 : Math.min(2, Math.max(0, d - 1 - s.last)));
+  s.did = (s.did || 0) + 1;
+  s.last = s.doneDay = d;
+  delete s.part;
+  if (k < amount(p)) s.part = { day: d, k, n: amount(p) };
+  return s;
 }
 
 // 前の版で保存した復習の形を、今の形に直す
@@ -174,70 +261,6 @@ function upgrade(s) {
   return s;
 }
 
-function plan(s, d) {
-  if (d >= s.end) return { over: true };
-  const left = s.end - d;
-  if (d >= s.finalStart && s.next > s.total) {
-    const from = s.checked >= s.total ? 0 : s.checked;
-    const n = Math.ceil((s.total - from) / left);
-    return { left, fresh: null, reviews: [], check: [from + 1, from + n] };
-  }
-  const { cap, fresh } = level(s, d);                   // サボると自動で組み直る
-  let sum = 0;                                          // たまった復習は古い順に、1日の量まで
-  const reviews = s.reviews.filter(r => r.left[0] <= d).sort((a, b) => a.left[0] - b.left[0])
-    .filter(r => { const n = (r.to - r.from + 1) * AGAIN; if (sum && sum + n > cap) return false; sum += n; return true; });
-  return { left, check: null,
-           fresh: fresh > 0 ? [s.next, s.next + fresh - 1] : null, reviews };
-}
-
-function done(s, d) {
-  const p = plan(s, d);
-  if (p.over) return s;
-  if (p.check) {
-    s.checked = p.check[1];
-  } else {
-    p.reviews.forEach(r => { r.left = r.left.filter(x => x > d); });
-    s.reviews = s.reviews.filter(r => r.left.length);
-    if (p.fresh) {
-      const days = schedule(d, s.finalStart);
-      if (days.length) s.reviews.push({ from: p.fresh[0], to: p.fresh[1], learn: d, left: days });
-      s.next = p.fresh[1] + 1;
-    }
-  }
-  s.doneDay = d;
-  delete s.part;
-  return s;
-}
-
-// 途中まで：できた数だけ進めて、残りは次の日からの予定に回す
-function partial(s, d, k) {
-  const p = plan(s, d);
-  if (p.over) return s;
-  const n = amount(p);
-  let rest = k;
-  [...p.reviews].sort((a, b) => a.from - b.from).forEach(r => {
-    const m = Math.min(rest, r.to - r.from + 1);
-    if (!m) return;
-    rest -= m;
-    if (m < r.to - r.from + 1) {                        // 残りは期限切れのまま残り、次の日に出る
-      s.reviews.push({ ...r, from: r.from + m, left: [...r.left] });
-      r.to = r.from + m - 1;
-    }
-    r.left = r.left.filter(x => x > d);
-  });
-  s.reviews = s.reviews.filter(r => r.left.length);
-  if (p.check) s.checked = p.check[0] - 1 + Math.min(rest, size(p.check));
-  const f = Math.min(rest, size(p.fresh));
-  if (f) {
-    const days = schedule(d, s.finalStart);
-    if (days.length) s.reviews.push({ from: s.next, to: s.next + f - 1, learn: d, left: days });
-    s.next += f;
-  }
-  s.doneDay = d;
-  s.part = { day: d, k, n };
-  return s;
-}
-
 function join(rs) {
   const out = [];
   rs.map(r => [r.from, r.to]).sort((a, b) => a[0] - b[0]).forEach(r => {
@@ -246,9 +269,6 @@ function join(rs) {
   });
   return out;
 }
-
-const size = r => r ? r[1] - r[0] + 1 : 0;
-const amount = p => size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0);
 
 // 毎日やった場合の、d日以降の予定
 function forecast(s, d) {
@@ -264,11 +284,17 @@ function forecast(s, d) {
 
 // 量やテストの日を直す。終わった分はそのまま残す
 function edit(s, name, total, end, d) {
-  const e = num(end);
-  Object.assign(s, { name, total, end: e, finalStart: e - Math.min(7, Math.floor((e - d) * 0.2)) });
+  const e = num(end), later = e > s.end, moved = e !== s.end;
+  Object.assign(s, { name, total, end: e });
+  if (moved) s.finalStart = e - finalDays(e - d);
   s.next = Math.min(s.next, total + 1);
   s.reviews = s.reviews.filter(r => r.from <= total).map(r => ({ ...r, to: Math.min(r.to, total),
-    left: r.learn == null ? r.left : schedule(r.learn, s.finalStart).filter(x => x >= d) })).filter(r => r.left.length);
+    left: !moved || r.learn == null ? r.left : schedule(r.learn, s.finalStart).filter(x => x >= d) })).filter(r => r.left.length);
+  if (later) {                                          // 日が延びたら、復習の予定が残っていない分にも入れ直す
+    let from = 1;
+    join(s.reviews).concat([[s.next, s.next]]).forEach(([a, b]) => { spread(s, from, a - 1, d + 1); from = b + 1; });
+    if (d < s.finalStart) s.checked = 0;
+  }
   if (s.checked > total) s.checked = 0;
   return s;
 }
@@ -420,7 +446,7 @@ $("add").onclick = () => {
     const rows = forecast(create("", +t.value, e.value, today(), +h.value), num(today()));
     const first = rows[0].n, top = rows.reduce((a, r) => effort(r.p) > effort(a.p) ? r : a), max = top.n;
     pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(effort(rows[0].p), +p.value)}）。<br>復習がたまる多い日は ${max}${unit}（${took(effort(top.p), +p.value)}）。`
-      + (+h.value ? `<br>済んだ${+h.value}${unit}は、総確認の前に1回復習します。` : "")
+      + (+h.value ? `<br>済んだ${+h.value}${unit}は、総確認の前にも復習します。` : "")
       + (effort(top.p) > 300 ? `<span class="warn">かなり多めです。日を延ばすか、量を分けると楽になります。</span>` : "");
   };
   form.oninput = preview;
@@ -451,7 +477,7 @@ function halfway(i) {
   $("keep").onclick = () => {
     const { prev, ...before } = s;
     const snapshot = JSON.stringify(before);
-    partial(s, d, +k.value); s.prev = snapshot;
+    done(s, d, +k.value); s.prev = snapshot;
     save(); render(); sheet.close();
   };
 }
