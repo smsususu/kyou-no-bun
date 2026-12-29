@@ -115,11 +115,16 @@ input:focus, select:focus, input:focus-visible, select:focus-visible { outline:n
 const DAY = 86400000;
 const num = s => Date.parse(s + "T00:00:00Z") / DAY;
 
-function create(name, total, end, today) {
+function create(name, total, end, today, had = 0) {
   const days = num(end) - num(today);
   const finalDays = Math.min(7, Math.floor(days * 0.2)); // 最後は総確認だけ
-  return { name, total, end: num(end), finalStart: num(end) - finalDays,
-           next: 1, reviews: [], checked: 0, doneDay: null, start: num(today) };
+  const s = { name, total, end: num(end), finalStart: num(end) - finalDays,
+              next: had + 1, reviews: [], checked: 0, doneDay: null, start: num(today) };
+  // アプリの前に済ませた分：総確認の前に1回ずつ復習するよう、日を分けて入れる
+  const len = Math.max(1, s.finalStart - s.start), block = Math.ceil(had / len);
+  for (let i = 0; i < len && i * block < had; i++)
+    s.reviews.push({ from: i * block + 1, to: Math.min(had, (i + 1) * block), left: [s.start + i] });
+  return s;
 }
 
 // 復習の日：翌日に1回、あとはテストまでの長さに合わせて広げる（最後は総確認が受け持つ）
@@ -400,19 +405,22 @@ $("add").onclick = () => {
     <div class="grid"><label>何を<input id="n" maxlength="30" placeholder="例：学科の問題集" autocomplete="off"></label>
     <label>どれだけ<input id="t" type="number" inputmode="numeric" min="1" max="100000" placeholder="例：1000"></label>
     <div class="chips">${["問", "個", "ページ", "章"].map(u => `<button type="button" class="chip" aria-pressed="${u === unit}">${u}</button>`).join("")}</div>
+    <label>済んだ分<input id="h" type="number" inputmode="numeric" min="0" placeholder="なければ空欄"></label>
     <label><span id="pl">1${unit}の時間</span><select id="p">${paceOptions(PACE[unit])}</select></label>
     <label>テストの日<input id="e" type="date" min="${min}"></label></div>
     <p class="preview" id="pv" aria-live="polite"></p>
     <button class="primary">この予定ではじめる</button></form>`);
-  const form = sheet.querySelector("form"), n = $("n"), t = $("t"), e = $("e"), pv = $("pv"), p = $("p");
+  const form = sheet.querySelector("form"), n = $("n"), t = $("t"), e = $("e"), pv = $("pv"), p = $("p"), h = $("h");
   let chose = false;                                     // 自分で選んだ時間は単位を変えても残す
   p.onchange = () => { chose = true; };
-  const valid = () => Number.isInteger(+t.value) && +t.value >= 1 && +t.value <= 100000 && e.value && num(e.value) > num(today()) && num(e.value) - num(today()) <= 1095;
+  const valid = () => Number.isInteger(+t.value) && +t.value >= 1 && +t.value <= 100000 && e.value && num(e.value) > num(today()) && num(e.value) - num(today()) <= 1095
+    && Number.isInteger(+h.value) && +h.value >= 0 && +h.value < +t.value;
   const preview = () => {
     if (!valid()) return (pv.textContent = "");
-    const rows = forecast(create("", +t.value, e.value, today()), num(today()));
+    const rows = forecast(create("", +t.value, e.value, today(), +h.value), num(today()));
     const first = rows[0].n, top = rows.reduce((a, r) => effort(r.p) > effort(a.p) ? r : a), max = top.n;
-    pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(first, +p.value)}）。<br>復習がたまる多い日は ${max}${unit}（${took(effort(top.p), +p.value)}）。`
+    pv.innerHTML = `今日は <strong>${first}</strong>${unit}（${took(effort(rows[0].p), +p.value)}）。<br>復習がたまる多い日は ${max}${unit}（${took(effort(top.p), +p.value)}）。`
+      + (+h.value ? `<br>済んだ${+h.value}${unit}は、総確認の前に1回復習します。` : "")
       + (effort(top.p) > 300 ? `<span class="warn">かなり多めです。日を延ばすか、量を分けると楽になります。</span>` : "");
   };
   form.oninput = preview;
@@ -425,8 +433,8 @@ $("add").onclick = () => {
   });
   form.onsubmit = ev => {
     ev.preventDefault();
-    if (!n.value.trim() || !valid()) return (pv.innerHTML = `<span class="warn">「何を」「どれだけ」と、明日から3年以内のテストの日を入れてください。</span>`);
-    plans.push({ ...create(n.value.trim(), +t.value, e.value, today()), unit, sec: +p.value });
+    if (!n.value.trim() || !valid()) return (pv.innerHTML = `<span class="warn">「何を」「どれだけ」と、明日から3年以内のテストの日を入れてください。済んだ分は「どれだけ」より少ない数です。</span>`);
+    plans.push({ ...create(n.value.trim(), +t.value, e.value, today(), +h.value), unit, sec: +p.value });
    
     save(); sheet.close(); render(); scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   };
