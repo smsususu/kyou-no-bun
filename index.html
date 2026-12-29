@@ -97,7 +97,8 @@ td small { font-size:11px; color:var(--soft); }
 .grid label:focus-within { background:var(--tint); box-shadow:inset 3px 0 0 var(--red); color:var(--ink); font-weight:600; }
 .grid input, .grid select { height:62px; border:0; background:transparent; padding:0 12px; min-width:0; font-size:20px; text-align:left; }
 .grid input::placeholder { color:var(--soft); opacity:.55; font-weight:300; font-size:16px; }
-.grid input::-webkit-date-and-time-value { text-align:left; }
+.grid input[type="date"] { -webkit-appearance:none; appearance:none; display:flex; align-items:center; margin:0; }
+.grid input::-webkit-date-and-time-value { text-align:left; margin:0; min-height:0; line-height:1.4; }
 .grid .chips { display:flex; gap:0; align-items:stretch; min-height:52px; }
 .grid .chip { flex:1; border:0; border-left:1px solid var(--rule); font-size:15px; }
 .grid .chip:first-child { border-left:0; }
