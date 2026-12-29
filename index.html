@@ -45,6 +45,9 @@ input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent
 .job.check ~ .amount { margin-left:0; }
 .total { display:flex; justify-content:space-between; align-items:baseline; margin:14px 0 0; font-size:13px; }
 .total strong { font-size:20px; }
+.hint { font-size:12px; color:var(--soft); margin-top:6px; }
+.backup { display:block; margin:20px auto 0; }
+.primary:disabled { opacity:.4; }
 .amount { font-size:12px; color:var(--soft); margin:4px 0 0 56px; }
 /* はんこ欄 */
 .hold { flex:none; position:relative; width:84px; height:84px; border-radius:50%; border:1px dashed var(--soft); color:var(--soft); font-size:12px; line-height:1.4; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:manipulation; }
@@ -367,6 +370,7 @@ function card(s, i, d) {
   return `<section class="card">
     <div class="top"><h2>${esc(s.name)}</h2><span class="days">あと${p.left}日</span>${more(i)}</div>
     ${missed ? `<p class="moved">昨日の分は、今日からの予定に組み直しました</p>` : ""}
+    ${quick ? `<p class="hint">さっと確認は、すぐ言えたら次へ。出てこないものだけ解きます。</p>` : ""}
     <div class="body"><div class="jobs">
       ${quick ? job("さっと確認", text(quick), "check") : ""}${solve ? job("解き直し", text(solve), "check") : ""}${p.fresh ? job("新出", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh && "sub") : ""}
       <p class="amount">${size(p.fresh) === amount(p) || size(quick) === amount(p) || size(solve) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
@@ -381,7 +385,8 @@ function render() {
   const status = !plans.length ? "" : left ? `のこり${left}つ` : "今日の分は終わり";
   const order = plans.map((s, i) => i).sort((a, b) => (plans[a].doneDay === d) - (plans[b].doneDay === d));
   app.innerHTML = `<header><h1>${x.getUTCMonth() + 1}/${x.getUTCDate()}<small>${"日月火水木金土"[x.getUTCDay()]}曜日</small></h1><p>${status}</p></header>
-    ${plans.length ? order.map(i => card(plans[i], i, d)).join("") : ""}`;
+    ${plans.length ? order.map(i => card(plans[i], i, d)).join("") : ""}
+    <button class="more backup" data-backup>記録の控え</button>`;
   fresh = null;
 }
 
@@ -428,6 +433,7 @@ app.addEventListener("click", e => {
   if (b) detail(+b.dataset.more);
   const x = e.target.closest("[data-erase]");
   if (x) erase(+x.dataset.erase);
+  if (e.target.closest("[data-backup]")) backup();
   const h = e.target.closest("[data-part]");
   if (h) halfway(+h.dataset.part);
 });
@@ -543,6 +549,52 @@ function detail(i) {
   del.onclick = () => {
     if (!armed) { armed = true; return (del.textContent = "もう一度押すと削除します"); }
     plans.splice(i, 1); save(); sheet.close(); render();
+  };
+}
+
+// 記録の控え：ファイルに書き出す・読み込む。読み込むときは、決まった形の中身だけを受け取る
+function clean(o) {
+  const int = (v, min = -1e9) => { if (!Number.isInteger(v) || v < min || v > 1e9) throw 0; return v; };
+  if (typeof o.name !== "string" || !(o.unit in PACE) || !Array.isArray(o.reviews)) throw 0;
+  const total = int(o.total, 1);
+  if (total > 100000 || int(o.next, 1) > total + 1) throw 0;
+  const s = { name: o.name.slice(0, 30), unit: o.unit, sec: int(o.sec ?? PACE[o.unit], 1), total, next: o.next,
+    end: int(o.end), finalStart: int(o.finalStart), start: int(o.start ?? o.finalStart), last: int(o.last ?? o.start ?? o.finalStart),
+    checked: int(o.checked, 0), doneDay: o.doneDay == null ? null : int(o.doneDay),
+    did: int(o.did ?? 0, 0), missed: int(o.missed ?? 0, 0), had: int(o.had ?? 0, 0) };
+  s.reviews = o.reviews.map(r => {
+    const v = { from: int(r.from, 1), to: int(r.to, r.from), left: r.left.map(x => int(x)) };
+    if (v.to > total) throw 0;
+    if (r.learn != null) v.learn = int(r.learn);
+    return v;
+  });
+  if (o.part) s.part = { day: int(o.part.day), k: int(o.part.k, 0), n: int(o.part.n, 0) };
+  return s;
+}
+
+function backup() {
+  open("記録の控え", `<p class="preview">記録はこの端末のブラウザの中だけにあります。ときどき書き出して、「ファイル」などに残しておくと戻せます。</p>
+    <button class="primary" id="out"${plans.length ? "" : " disabled"}>控えを書き出す</button>
+    <label>控えから戻す<input id="in" type="file" accept=".json,application/json"></label>
+    <p class="preview" id="bp" aria-live="polite"></p>`);
+  $("out").onclick = async () => {
+    const data = plans.map(({ prev, ...s }) => s);
+    const file = new File([JSON.stringify({ app: "kyou-no-bun", plans: data })], `kyou-no-bun-${today()}.json`, { type: "application/json" });
+    if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $("in").onchange = async e => {
+    const bp = $("bp");
+    let next;
+    try {
+      const o = JSON.parse(await e.target.files[0].text());
+      if (o.app !== "kyou-no-bun" || !o.plans.length) throw 0;
+      next = o.plans.map(clean);
+    } catch { return (bp.innerHTML = `<span class="warn">この控えは読み込めません。</span>`); }
+    bp.innerHTML = `今の${plans.length}件は、控えの${next.length}件に置き換わります。<button class="primary" type="button" id="back">この控えに戻す</button>`;
+    $("back").onclick = () => { plans = next; save(); sheet.close(); render(); };
   };
 }
 
