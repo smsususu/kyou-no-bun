@@ -39,6 +39,10 @@ input[type="range"] { -webkit-appearance:auto; appearance:auto; border:0; accent
 .job small { flex:none; width:44px; font-size:12px; color:var(--soft); }
 .job b { font-family:"DIN Condensed","Roboto Condensed","Arial Narrow",sans-serif; font-size:40px; font-weight:700; line-height:1.25; }
 .job.sub b { font-size:24px; line-height:1.5; }
+.job.check { display:block; margin-bottom:6px; }
+.job.check small { width:auto; }
+.job.check b { display:block; white-space:nowrap; line-height:1.15; }
+.job.check ~ .amount { margin-left:0; }
 .amount { font-size:12px; color:var(--soft); margin:4px 0 0 56px; }
 /* はんこ欄 */
 .hold { flex:none; position:relative; width:84px; height:84px; border-radius:50%; border:1px dashed var(--soft); color:var(--soft); font-size:12px; line-height:1.4; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:manipulation; }
@@ -121,12 +125,16 @@ const amount = p => size(p.fresh) + size(p.check) + (p.reviews || []).reduce((a,
 
 // 覚え直しは初回よりずっと短い時間で済むので、復習と総確認は半分の手間で数える
 const AGAIN = 0.5;
+// 総確認は2つに分ける。早く覚えて何度か復習した分は「さっと確認」（すぐ言えたら次へ）で短く、
+// 最後に覚えた3分の1は復習の回数が少ないので「解き直し」
+const QUICK = 0.2;
+const solveFrom = s => Math.max(s.had || 0, Math.round(s.total * 2 / 3)) + 1;
 // 最後は総確認だけの日にする（全体の2割、長くて7日。3日以上あれば必ず1日は取る）
 const finalDays = days => days < 3 ? 0 : Math.max(1, Math.min(7, Math.floor(days * 0.2)));
 
 function create(name, total, end, today, had = 0) {
   const d = num(today), e = num(end);
-  const s = { name, total, end: e, finalStart: e - finalDays(e - d), next: had + 1, reviews: [], checked: 0,
+  const s = { name, total, end: e, finalStart: e - finalDays(e - d), next: had + 1, reviews: [], checked: 0, had,
               doneDay: null, start: d, last: d - 1, did: 0, missed: 0 };
   spread(s, 1, had, d);                                 // アプリの前に済ませた分
   return s;
@@ -203,7 +211,11 @@ function plan(s, d) {
   const left = s.end - d;
   if (d >= s.finalStart && s.next > s.total) {
     const from = s.checked >= s.total ? 0 : s.checked;
-    return { left, fresh: null, reviews: [], check: [from + 1, from + Math.ceil((s.total - from) / left)] };
+    // 個数ではなく、かかる手間が毎日そろうように区切る
+    const cut = solveFrom(s), quick = Math.max(0, cut - 1 - from);
+    const each = (quick * QUICK + (s.total - from - quick) * AGAIN) / left;
+    const n = each <= quick * QUICK ? Math.ceil(each / QUICK - 1e-9) : quick + Math.ceil((each - quick * QUICK) / AGAIN - 1e-9);
+    return { left, fresh: null, reviews: [], check: [from + 1, Math.min(s.total, from + n)], cut };
   }
   const { first, review } = level(s, d);
   let room = Math.round(review / AGAIN);                // たまった復習は古い順に、1日の量まで
@@ -300,9 +312,15 @@ function edit(s, name, total, end, d) {
 }
 
 // ---- 画面 ----
-// 時間の目安：新しい分と直しは1回分、復習と総確認は半分
-const effort = p => size(p.fresh)
-  + (size(p.check) + (p.reviews || []).reduce((a, r) => a + r.to - r.from + 1, 0)) * AGAIN;
+// 総確認の中身を [さっと確認, 解き直し] に分ける
+const parts = p => {
+  if (!p.check) return [null, null];
+  const [a, b] = p.check;
+  return [a < p.cut ? [a, Math.min(b, p.cut - 1)] : null, b >= p.cut ? [Math.max(a, p.cut), b] : null];
+};
+// 時間の目安：新しい分は1回分、復習と解き直しは半分、さっと確認は5分の1
+const effort = p => size(p.fresh) + (p.reviews || []).reduce((a, r) => a + len(r), 0) * AGAIN
+  + size(parts(p)[0]) * QUICK + size(parts(p)[1]) * AGAIN;
 // かかる時間の目安（1つあたりの秒数）。「予定」で自分の速さに直せる
 const PACE = { "問": 30, "個": 10, "ページ": 180, "章": 1800 };
 const pace = s => s.sec || PACE[s.unit] || 30;
@@ -339,13 +357,14 @@ function card(s, i, d) {
   }
   const review = join(p.reviews).map(text).join("、");
   const missed = s.start < d && s.doneDay !== d - 1 && amount(plan(s, d - 1)) > 0;
-  const job = (label, value, sub) => `<div class="job ${sub ? "sub" : ""}"><small>${label}</small><b>${value}</b></div>`;
+  const job = (label, value, kind) => `<div class="job ${kind || ""}"><small>${label}</small><b>${value}</b></div>`;
+  const [quick, solve] = parts(p);
   return `<section class="card">
     <div class="top"><h2>${esc(s.name)}</h2><span class="days">あと${p.left}日</span>${more(i)}</div>
     ${missed ? `<p class="moved">昨日の分は、今日からの予定に組み直しました</p>` : ""}
     <div class="body"><div class="jobs">
-      ${p.check ? job("総確認", text(p.check)) : ""}${p.fresh ? job("新出", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh) : ""}
-      <p class="amount">${size(p.fresh) === amount(p) || size(p.check) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
+      ${quick ? job("さっと確認", text(quick), "check") : ""}${solve ? job("解き直し", text(solve), "check") : ""}${p.fresh ? job("新出", text(p.fresh)) : ""}${review ? job("復習", review, p.fresh && "sub") : ""}
+      <p class="amount">${size(p.fresh) === amount(p) || size(quick) === amount(p) || size(solve) === amount(p) ? "" : "ぜんぶで"}${amount(p)}${s.unit}（${took(effort(p), pace(s))}）</p></div>
       <div class="side"><button class="hold" data-done="${i}" aria-label="長押しで、できた"><span>長押しで<br>はんこ</span><svg viewBox="0 0 90 90"><circle cx="45" cy="45" r="42"/></svg></button>${amount(p) > 1 ? `<button class="more" data-part="${i}">途中まで</button>` : ""}</div></div>
   </section>`;
 }
@@ -485,9 +504,10 @@ function halfway(i) {
 function detail(i) {
   const s = plans[i], d = num(today());
   const rows = forecast(s, d).map(({ day, p, n }) => {
-    const parts = [p.check && `総確認 ${text(p.check)}`, p.fresh && `新出 ${text(p.fresh)}`,
+    const [quick, solve] = parts(p);
+    const jobs = [quick && `さっと確認 ${text(quick)}`, solve && `解き直し ${text(solve)}`, p.fresh && `新出 ${text(p.fresh)}`,
       p.reviews.length && `復習 ${join(p.reviews).map(text).join("、")}`].filter(Boolean);
-    return `<tr><td>${short(day)}</td><td>${parts.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
+    return `<tr><td>${short(day)}</td><td>${jobs.join("<br>") || "お休み"}</td><td align="right">${n}${s.unit}<br><small>${took(effort(p), pace(s))}</small></td></tr>`;
   }).join("");
   open(esc(s.name), `<label>1${s.unit}にかかる時間<select id="sec">${paceOptions(pace(s))}</select></label>
     <button class="more" id="openEdit">名前・量・テストの日を直す</button>
@@ -497,7 +517,7 @@ function detail(i) {
       <label>テストの日<input id="ee" type="date" value="${new Date(s.end * DAY).toISOString().slice(0, 10)}"></label></div>
       <p class="preview" id="ep" aria-live="polite"></p>
       <button class="primary">この内容に直す</button></form>
-    <p class="preview">復習と総確認は一度覚えた分なので、半分の時間で見積もっています。</p>
+    <p class="preview">テスト直前は総確認です。「さっと確認」は、すぐ言えたら次へ進み、出てこなかったものだけ解き直します。時間の目安は、復習と解き直しが初めての半分、さっと確認が5分の1です。</p>
     <table>${rows}</table><button class="danger">この勉強を削除</button>`);
   $("sec").onchange = e => { s.sec = +e.target.value; save(); render(); sheet.close(); detail(i); };
   $("openEdit").onclick = () => { $("ed").hidden = !$("ed").hidden; };
